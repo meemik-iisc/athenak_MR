@@ -1,0 +1,77 @@
+# Single-zone cooling test (pgen cooling_zone): uniform static periodic box, so every
+# cell integrates de/dt = -(n_H^2 Lambda - n_H Gamma_H) with the uvb_table cooling model.
+# Read T/mu(t) from the history file: T/mu = (gamma-1)*tot-E/mass * 7.216e7/0.6 K.
+
+<comment>
+problem   = single-zone cooling with UVB table
+reference = cooling_tables/scripts/check_cooling_zone.py
+
+<job>
+basename  = cooling_zone
+
+<mesh>
+nghost    = 2
+nx1       = 8
+x1min     = -500.0          # large box: hydro dt (static gas) never limits the step
+x1max     = 500.0
+ix1_bc    = periodic
+ox1_bc    = periodic
+nx2       = 1
+x2min     = -0.5
+x2max     = 0.5
+ix2_bc    = periodic
+ox2_bc    = periodic
+nx3       = 1
+x3min     = -0.5
+x3max     = 0.5
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 8
+nx2       = 1
+nx3       = 1
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 100.0            # code time (0.978 Myr); override per run
+ndiag      = 1000
+
+<hydro>
+eos         = ideal
+reconstruct = plm
+rsolver     = hllc
+nscalars    = 1
+gamma       = 1.6666667
+tfloor      = 1.3857e-7       # T = 10 K at mu = 0.6, as in turb_tcgm_uvb
+
+<hydro_srcterms>
+ism_cooling         = true
+cool_model          = uvb_table
+cool_table_file     = /home/meemik/Meemik/athenak_MR/cooling_tables/grackle_HM2012_z0.96.tab
+cool_metal_scalar   = 0
+cool_Z_cgm          = 0.2
+cool_Z_wind         = 1.0
+hrate               = 0.0
+cooling_subcycle    = true
+cool_cfl            = 0.1
+cool_nsub_max       = 1000
+
+<units>
+length_cgs  = 3.086e+21
+mass_cgs    = 4.907e+40
+time_cgs    = 3.086e+13
+mu          = 0.6
+
+<problem>
+n_h   = 1.0
+tmu0  = 1.667e6
+f     = 0.0
+vx    = 0.0           # uniform x1-velocity; e.g. vx=1 with x1 = +-0.0533 holds dt ~ 0.004
+
+<output1>
+file_type   = hst
+dt          = 0.01

@@ -8,6 +8,8 @@
 //! \file ismcooling.hpp
 //! \brief Functions to implement ISM cooling and its temperature derivative.
 
+#include <cfloat>
+
 #include "athena.hpp"
 
 //----------------------------------------------------------------------------------------
@@ -102,5 +104,88 @@ Real HeatBalanceRho(const Real rho, const Real temp, const Real href, const Real
   if (href <= 0.0 || temp >= htmax) return rho;
   return (rho > hrmin) ? rho - href : 0.0;
 }
+
+//----------------------------------------------------------------------------------------
+//! \struct UVBCoolTable
+//! \brief 2D table of cooling and photoheating in a UV background (cool_model = uvb_table)
+//! built by cooling_tables/scripts/make_uvb_table.py from a Grackle Cloudy table at fixed
+//! redshift. Uniform grid in x = log10 n_H [cm^-3] and y = log10(T/mu) [K]; T/mu follows
+//! from P/rho alone, so the code never needs mu(T). Per node 4 floats (q fastest):
+//!   log10 L_prim, log10 G_prim, log10 L_metal, log10 G_metal   [Lambda/n_H^2, cgs]
+//! each already offset by log10 of the factor that turns n_H^2*rate into code units
+//! per rho_code^2 (see SourceTerms::MakeCoolRate), so values stay O(1) in float.
+
+struct UVBCoolTable {
+  DvceArray1D<float> d;
+  int nx = 0, ny = 0;
+  float x0 = 0.0f, dxinv = 1.0f, y0 = 0.0f, dyinv = 1.0f;
+};
+
+//----------------------------------------------------------------------------------------
+//! \fn Real UVBNetRate()
+//! \brief (L_prim - G_prim) + z*(L_metal - G_metal), z = Z/Zsun, bilinear in (x, y) on the
+//! log rates. Outside the table the edge values are used (rates per n_H^2 held fixed).
+
+KOKKOS_INLINE_FUNCTION
+Real UVBNetRate(const UVBCoolTable &t, const float x, const float y, const Real z) {
+  float fx = (x - t.x0)*t.dxinv;
+  float fy = (y - t.y0)*t.dyinv;
+  fx = fminf(fmaxf(fx, 0.0f), static_cast<float>(t.nx - 1) - 1.0e-3f);
+  fy = fminf(fmaxf(fy, 0.0f), static_cast<float>(t.ny - 1) - 1.0e-3f);
+  const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
+  const float ax = fx - static_cast<float>(ix), ay = fy - static_cast<float>(iy);
+  const float w00 = (1.0f - ax)*(1.0f - ay), w01 = (1.0f - ax)*ay;
+  const float w10 = ax*(1.0f - ay),          w11 = ax*ay;
+  const int i00 = 4*(ix*t.ny + iy), i01 = i00 + 4;
+  const int i10 = i00 + 4*t.ny,     i11 = i10 + 4;
+  float r[4];
+  for (int q = 0; q < 4; ++q) {
+    const float l = w00*t.d(i00 + q) + w01*t.d(i01 + q) + w10*t.d(i10 + q)
+                    + w11*t.d(i11 + q);
+    r[q] = exp2f(3.32192809f*l);     // 10^l; LOGZERO entries underflow to 0
+  }
+  return static_cast<Real>(r[0] - r[1]) + z*static_cast<Real>(r[2] - r[3]);
+}
+
+//----------------------------------------------------------------------------------------
+//! \struct CoolRateFn
+//! \brief Device-copyable net cooling rate shared by all ISM-cooling kernels (RK-stage,
+//! sub-cycled, dt estimates). operator() returns the net energy loss rate per volume in
+//! code units (> 0 cooling, < 0 heating) for density rho, P/rho = por, and wind mass
+//! fraction fw (ignored unless a metallicity scalar is set). Built by
+//! SourceTerms::MakeCoolRate().
+//!  ism      : rho*(rr*Lambda_ISM(T)/cooling_unit - heat)      (original behaviour)
+//!  uvb_table: rho^2*[(L-G)_prim + Z (L-G)_metal] - rho*heat,  Z = zc + (zw - zc)*fw
+
+struct CoolRateFn {
+  bool uvb = false;
+  Real heat = 0.0;                 // hrate/heating_unit (constant per-particle heating)
+  // ism model
+  Real temp_unit = 1.0, cooling_unit = 1.0;
+  bool use_tab = false;
+  DvceArray1D<float> tab;
+  float lt0 = 0.0f, dinv = 1.0f;
+  int ntab = 0;
+  Real href = 0.0, hrmin = 0.0, htmax = 0.0;
+  // uvb_table model
+  UVBCoolTable ut;
+  float lognh_unit = 0.0f;         // log10 n_H = log10 rho_code + lognh_unit
+  float logy_unit = 0.0f;          // log10(T/mu) = log10(P/rho)_code + logy_unit
+  Real zc = 1.0, zw = 1.0;         // metallicity [Zsun] at fw = 0 and fw = 1
+
+  KOKKOS_INLINE_FUNCTION
+  Real operator()(const Real rho, const Real por, const Real fw) const {
+    if (uvb) {
+      const float x = log10f(static_cast<float>(rho)) + lognh_unit;
+      const float y = log10f(fmaxf(static_cast<float>(por), FLT_MIN)) + logy_unit;
+      const Real f = fmin(fmax(fw, static_cast<Real>(0.0)), static_cast<Real>(1.0));
+      return rho*rho*UVBNetRate(ut, x, y, zc + (zw - zc)*f) - rho*heat;
+    }
+    const Real temp = temp_unit*por;
+    const Real lam  = CoolLambda(temp, use_tab, tab, lt0, dinv, ntab)/cooling_unit;
+    const Real rr   = HeatBalanceRho(rho, temp, href, hrmin, htmax);
+    return rho*(rr*lam - heat);
+  }
+};
 
 #endif  // SRCTERMS_ISMCOOLING_HPP_

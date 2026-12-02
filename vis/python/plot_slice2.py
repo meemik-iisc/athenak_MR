@@ -339,6 +339,13 @@ def main(**kwargs):
                 mu = float(input_data['units']['mu'])
             except:  # noqa: E722
                 raise RuntimeError('Unable to find molecular weight in input file.')
+            # number density used in the cooling rate n_d^2 Lambda, matching the code:
+            # n_H = X_H rho/m_H (cool_density_norm = nH, default) or n = rho/(mu m_u)
+            src = input_data.get('hydro_srcterms', input_data.get('mhd_srcterms', {}))
+            if src.get('cool_density_norm', 'nH').strip() == 'n':
+                m_per_n = mu*amu_cgs
+            else:
+                m_per_n = 1.67262171e-24/float(src.get('cool_xh', 0.7))
 
         # Extract opacity flags and values from input file metadata
         names = ('kappa_a', 'kappa_t', 'alpha_a', 'alpha_t', 'tau_a', 'tau_t')
@@ -652,7 +659,7 @@ def main(**kwargs):
             temp = (mu * amu_cgs / kb_cgs * (length_cgs / time_cgs) ** 2 * pgas
                         / quantities['dens'])/ temp_norm
             Lambda = ISMCoolFn(temp)
-            quantity = ((dens**2)*Lambda)/((mu**2)*(amu_cgs**2))
+            quantity = ((dens**2)*Lambda)/(m_per_n**2)
         elif kwargs['variable'] == 'derived:t_cool':
             dens        = quantities['dens']
             dens_code   = (mass_cgs)/(length_cgs**3)
@@ -663,7 +670,7 @@ def main(**kwargs):
             temp_cgs    = (mu * amu_cgs / kb_cgs * (length_cgs / time_cgs) ** 2 * pgas
                         / quantities['dens'])/ temp_norm
             Lambda_cgs  = ISMCoolFn(temp_cgs)
-            t_cool_s    = (gamma_adi*pres_cgs*(mu**2)*(amu_cgs**2))/((gamma_adi-1)*(dens_cgs**2)*Lambda_cgs)
+            t_cool_s    = (gamma_adi*pres_cgs*(m_per_n**2))/((gamma_adi-1)*(dens_cgs**2)*Lambda_cgs)
             t_cool_Myr  = t_cool_s/s_Myr
             quantity    = t_cool_Myr
         elif kwargs["variable"] == "derived:entropy":

@@ -21,9 +21,12 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string> // string
+#include <vector>
 
 #include "athena.hpp"
 #include "globals.hpp"
@@ -65,6 +68,8 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
   cool_nsub_max = 1;
   cool_cfl = 1.0;
   last_nsub = 1;
+  cool_de_max = 0.3;
+  cool_nsplit_max = 200;
   cool_table = false;
   cool_tab_logt0 = 0.0f;
   cool_tab_dinv = 1.0f;
@@ -77,6 +82,13 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
   heat_ref_rho = 0.0;
   heat_rho_min = 0.0;
   heat_tmax = static_cast<Real>(std::numeric_limits<float>::max());
+  cool_norm_nh = true;
+  cool_xh = 0.7;
+  cool_uvb = false;
+  uvb_xh = 0.76;
+  cool_metal_index = -1;
+  cool_z_cgm = 1.0;
+  cool_z_wind = 1.0;
 
   // (1) read data for (constant) gravitational acceleration
   if (const_accel) {
@@ -115,6 +127,14 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
     if (ism_cooling_subcycle) {
       cool_nsub_max = pin->GetOrAddInteger(block, "cool_nsub_max", 100);
       cool_cfl      = pin->GetOrAddReal(block, "cool_cfl", 0.5);
+      cool_de_max     = pin->GetOrAddReal(block, "cool_de_max", 0.3);
+      cool_nsplit_max = pin->GetOrAddInteger(block, "cool_nsplit_max", 200);
+      if (cool_de_max <= 0.0 || cool_nsplit_max < 1) {
+        std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__
+                  << std::endl << "cool_de_max must be > 0 and cool_nsplit_max >= 1"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
       if (cool_nsub_max < 1 || cool_cfl <= 0.0) {
         std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__
                   << std::endl << "cool_nsub_max must be >= 1 and cool_cfl > 0"
@@ -123,7 +143,8 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
       }
       if (global_variable::my_rank == 0) {
         std::cout << "ISM cooling: operator-split sub-cycling, cool_nsub_max="
-                  << cool_nsub_max << " cool_cfl=" << cool_cfl << std::endl;
+                  << cool_nsub_max << " cool_cfl=" << cool_cfl << " cool_de_max="
+                  << cool_de_max << " cool_nsplit_max=" << cool_nsplit_max << std::endl;
       }
     }
     // default: table with sub-cycled cooling, analytic ISMCoolFn() otherwise
@@ -160,6 +181,48 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
                   << " entries, max rel. interpolation error = " << maxerr << std::endl;
       }
     }
+
+    // density normalisation of the ism model: Lambda(T) tables (Schure+09 Lambda_hd) are
+    // per n_H^2, so the default is n_H^2 Lambda. "n" restores the legacy n^2 Lambda with
+    // n = rho/(mu m_u), which overcools by (1/(X_H mu))^2 ~ 5.7 for X_H = 0.7, mu = 0.6.
+    std::string norm = pin->GetOrAddString(block, "cool_density_norm", "nH");
+    if (norm.compare("nH") == 0) {
+      cool_norm_nh = true;
+    } else if (norm.compare("n") == 0) {
+      cool_norm_nh = false;
+    } else {
+      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+                << "cool_density_norm = '" << norm << "' unknown (use 'nH' or 'n')"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    cool_xh = pin->GetOrAddReal(block, "cool_xh", 0.7);
+    if (cool_xh <= 0.0 || cool_xh > 1.0) {
+      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+                << "cool_xh must be in (0, 1]" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+
+    // cooling model
+    std::string model = pin->GetOrAddString(block, "cool_model", "ism");
+    if (model.compare("uvb_table") == 0) {
+      cool_uvb = true;
+      LoadUVBTable(block, pin);
+    } else if (model.compare("ism") != 0) {
+      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+                << "cool_model = '" << model << "' unknown (use 'ism' or 'uvb_table')"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    if (!cool_uvb && global_variable::my_rank == 0) {
+      if (cool_norm_nh) {
+        std::cout << "ISM cooling: n_H^2 Lambda(T), n_H = X_H rho/m_H, X_H = " << cool_xh
+                  << " (cool_density_norm = nH)" << std::endl;
+      } else {
+        std::cout << "ISM cooling: LEGACY n^2 Lambda(T), n = rho/(mu m_u) "
+                  << "(cool_density_norm = n)" << std::endl;
+      }
+    }
   }
 
   // (3) optically thin relativistic cooling
@@ -186,6 +249,166 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
 // destructor
 
 SourceTerms::~SourceTerms() {
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void SourceTerms::LoadUVBTable()
+//! \brief Reads the 2D cooling/heating table (cool_model = uvb_table) written by
+//! cooling_tables/scripts/make_uvb_table.py and sets the metallicity parameters:
+//!   cool_table_file   : path to the table
+//!   cool_metal_scalar : passive scalar holding the wind mass fraction f (-1: f = 0)
+//!   cool_Z_cgm, cool_Z_wind : Z/Zsun at f = 0 and f = 1, Z = Z_cgm + (Z_wind - Z_cgm) f
+//! The log rates are shifted by log10[(X_H rho_unit/m_H)^2 t_unit/P_unit], so that the
+//! table directly gives the code-unit loss rate per rho_code^2.
+
+void SourceTerms::LoadUVBTable(const std::string &block, ParameterInput *pin) {
+  const units::Units *pu = pmy_pack->punit;
+  if (pu == nullptr) {
+    std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+              << "cool_model = uvb_table needs a <units> block" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  std::string fname = pin->GetString(block, "cool_table_file");
+  std::ifstream fin(fname);
+  if (!fin.is_open()) {
+    std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+              << "cannot open cool_table_file '" << fname << "'" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  // header: nx ny x0 dx y0 dy X_H logzero (first non-comment line)
+  std::string line;
+  int nx = 0, ny = 0;
+  double x0 = 0.0, dx = 0.0, y0 = 0.0, dy = 0.0, xh = 0.0, logzero = 0.0;
+  while (std::getline(fin, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::istringstream hs(line);
+    hs >> nx >> ny >> x0 >> dx >> y0 >> dy >> xh >> logzero;
+    break;
+  }
+  if (nx < 2 || ny < 2 || dx <= 0.0 || dy <= 0.0 || xh <= 0.0) {
+    std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+              << "bad header in cool_table_file '" << fname << "'" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  const double m_h = 1.67262171e-24;   // proton mass [g], as in Grackle
+  const double nh_unit = xh*pu->density_cgs()/m_h;                   // n_H per rho_code
+  const double logk = std::log10(nh_unit*nh_unit*pu->time_cgs()/pu->pressure_cgs());
+
+  std::vector<float> h(4*static_cast<size_t>(nx)*ny);
+  for (int i = 0; i < nx; ++i) {
+    for (int j = 0; j < ny; ++j) {
+      double v[6];
+      for (int q = 0; q < 6; ++q) {
+        if (!(fin >> v[q])) {
+          std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__
+                    << std::endl << "cool_table_file '" << fname << "' ends early at "
+                    << "node (" << i << "," << j << ")" << std::endl;
+          std::exit(EXIT_FAILURE);
+        }
+      }
+      for (int q = 0; q < 4; ++q) {
+        // zero rates stay far below float range after the shift (exp2f -> 0)
+        double l = (v[q] <= logzero + 1.0) ? -60.0 : v[q] + logk;
+        h[4*(static_cast<size_t>(i)*ny + j) + q] = static_cast<float>(l);
+      }
+    }
+  }
+  uvb_tab.nx = nx;
+  uvb_tab.ny = ny;
+  uvb_tab.x0 = static_cast<float>(x0);
+  uvb_tab.dxinv = static_cast<float>(1.0/dx);
+  uvb_tab.y0 = static_cast<float>(y0);
+  uvb_tab.dyinv = static_cast<float>(1.0/dy);
+  uvb_tab.d = DvceArray1D<float>("uvb_cool_tab", h.size());
+  auto hd = Kokkos::create_mirror_view(uvb_tab.d);
+  for (size_t n = 0; n < h.size(); ++n) hd(n) = h[n];
+  Kokkos::deep_copy(uvb_tab.d, hd);
+  uvb_xh = static_cast<Real>(xh);
+
+  // metallicity from the wind tracer
+  int zs = pin->GetOrAddInteger(block, "cool_metal_scalar", -1);
+  if (zs >= 0) {
+    std::string fluid = (block.compare(0, 3, "mhd") == 0) ? "mhd" : "hydro";
+    int nscal = pin->GetOrAddInteger(fluid, "nscalars", 0);
+    if (zs >= nscal) {
+      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__
+                << std::endl << "cool_metal_scalar=" << zs << " but <" << fluid
+                << "> nscalars=" << nscal << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    cool_metal_index = IEN + 1 + zs;
+  }
+  cool_z_cgm  = pin->GetOrAddReal(block, "cool_Z_cgm", 0.2);
+  cool_z_wind = pin->GetOrAddReal(block, "cool_Z_wind", 1.0);
+
+  if (global_variable::my_rank == 0) {
+    std::cout << "ISM cooling: cool_model = uvb_table, '" << fname << "', " << nx << " x "
+              << ny << " (log n_H " << x0 << ".." << x0 + (nx-1)*dx << ", log T/mu " << y0
+              << ".." << y0 + (ny-1)*dy << "), X_H = " << xh << std::endl
+              << "  Z/Zsun = " << cool_z_cgm << " + (" << cool_z_wind << " - "
+              << cool_z_cgm << ")*f, f = "
+              << (zs >= 0 ? "scalar " + std::to_string(zs) : std::string("0 (no scalar)"))
+              << std::endl;
+  }
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn Real SourceTerms::ISMCoolingUnit(), ISMHeatingUnit()
+//! \brief Unit factors of the ism model. With n_d = number density per rho_code
+//! (X_H rho_unit/m_H for cool_density_norm = nH, rho_unit/(mu m_u) for "n"):
+//!   cooling: code rate = rho^2 Lambda_cgs / (P_unit/t_unit/n_d^2)
+//!   heating: code rate = rho hrate_cgs   / (P_unit/t_unit/n_d)
+//! Computed in double (rho_unit and P_unit/t_unit can over/underflow float).
+
+Real SourceTerms::ISMCoolingUnit() const {
+  const units::Units *pu = pmy_pack->punit;
+  const double nd = cool_norm_nh ? cool_xh*pu->density_cgs()/1.67262171e-24
+                                 : pu->density_cgs()/pu->mu()/pu->atomic_mass_unit_cgs;
+  return static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()/nd/nd);
+}
+
+Real SourceTerms::ISMHeatingUnit() const {
+  const units::Units *pu = pmy_pack->punit;
+  const double nd = cool_norm_nh ? cool_xh*pu->density_cgs()/1.67262171e-24
+                                 : pu->density_cgs()/pu->mu()/pu->atomic_mass_unit_cgs;
+  return static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()/nd);
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn CoolRateFn SourceTerms::MakeCoolRate()
+//! \brief Packs everything the cooling kernels need into a device-copyable functor.
+
+CoolRateFn SourceTerms::MakeCoolRate() const {
+  CoolRateFn c;
+  const units::Units *pu = pmy_pack->punit;
+  c.temp_unit    = static_cast<Real>(pu->temperature_cgs());
+  c.cooling_unit = ISMCoolingUnit();
+  c.heat         = static_cast<Real>(hrate)/ISMHeatingUnit();
+  c.use_tab = cool_table;
+  c.tab = cool_tab;
+  c.lt0 = cool_tab_logt0;
+  c.dinv = cool_tab_dinv;
+  c.ntab = cool_tab_n;
+  c.href = heat_ref_rho;
+  c.hrmin = heat_rho_min;
+  c.htmax = heat_tmax;
+  c.uvb = cool_uvb;
+  if (cool_uvb) {
+    if (heat_ref_rho > 0.0) {
+      std::cout << "### FATAL ERROR in "<< __FILE__ <<" at line " << __LINE__ << std::endl
+                << "heat_ref_rho (density-matched heating) is not supported with "
+                << "cool_model = uvb_table" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    c.ut = uvb_tab;
+    c.lognh_unit = static_cast<float>(std::log10(static_cast<double>(uvb_xh)
+                                      *pu->density_cgs()/1.67262171e-24));
+    // T/mu = (P/rho) m_u/k_B; temperature_cgs() = mu_unit m_u v^2/k_B
+    c.logy_unit = static_cast<float>(std::log10(pu->temperature_cgs()/pu->mu()));
+    c.zc = cool_z_cgm;
+    c.zw = cool_z_wind;
+  }
+  return c;
 }
 
 //----------------------------------------------------------------------------------------
@@ -250,35 +473,18 @@ void SourceTerms::ISMCooling(const DvceArray5D<Real> &w0, const EOS_Data &eos_da
   int nmb1 = pmy_pack->nmb_thispack - 1;
   Real gamma = eos_data.gamma;
   Real gm1 = gamma - 1.0;
-  Real heating_rate = hrate;
-  // unit factors in double (rho_unit and P_unit/t_unit can over/underflow float),
-  // cast to Real once so the kernels run in the build precision
-  const units::Units *pu = pmy_pack->punit;
-  const double n_unit_d = pu->density_cgs()/pu->mu()/pu->atomic_mass_unit_cgs;
-  Real temp_unit    = static_cast<Real>(pu->temperature_cgs());
-  Real cooling_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()
-                                        /n_unit_d/n_unit_d);
-  Real heating_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()/n_unit_d);
   const bool mask = cool_mask;
   const int imask = cool_mask_index;
   const Real mthr = cool_mask_threshold;
-  const bool use_tab = cool_table;
-  auto tab = cool_tab;
-  const float lt0 = cool_tab_logt0, dinv = cool_tab_dinv;
-  const int ntab = cool_tab_n;
-
-  const Real href = heat_ref_rho, hrmin = heat_rho_min, htmax = heat_tmax;
+  const int iz = cool_metal_index;
+  const CoolRateFn rate = MakeCoolRate();
 
   par_for("cooling", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     if (mask && w0(m,imask,k,j,i) < mthr) return;
-    // temperature in cgs unit
-    Real temp = temp_unit*w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i)*gm1;
-    Real lambda_cooling = CoolLambda(temp, use_tab, tab, lt0, dinv, ntab)/cooling_unit;
-    Real rr = HeatBalanceRho(w0(m,IDN,k,j,i), temp, href, hrmin, htmax);
-
-    u0(m,IEN,k,j,i) -= bdt * w0(m,IDN,k,j,i) *
-                        (rr * lambda_cooling - heating_rate/heating_unit);
+    const Real rho = w0(m,IDN,k,j,i);
+    const Real fw  = (iz >= 0) ? w0(m,iz,k,j,i) : 0.0;
+    u0(m,IEN,k,j,i) -= bdt*rate(rho, gm1*w0(m,IEN,k,j,i)/rho, fw);
   });
 
   return;
@@ -541,24 +747,11 @@ Real SourceTerms::MinCoolingTime(const DvceArray5D<Real> &w0, const EOS_Data &eo
   Real gm1          = eos_data.gamma - 1.0;
   Real pfloor       = eos_data.pfloor;
   Real tfloor       = eos_data.tfloor;     // floor on P/rho, code units
-  Real heating_rate = hrate;
-  // unit factors in double (rho_unit and P_unit/t_unit can over/underflow float),
-  // cast to Real once so the kernels run in the build precision
-  const units::Units *pu = pmy_pack->punit;
-  const double n_unit_d = pu->density_cgs()/pu->mu()/pu->atomic_mass_unit_cgs;
-  Real temp_unit    = static_cast<Real>(pu->temperature_cgs());
-  Real cooling_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()
-                                        /n_unit_d/n_unit_d);
-  Real heating_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()/n_unit_d);
-
-  const bool use_tab = cool_table;
-  auto tab = cool_tab;
-  const float lt0 = cool_tab_logt0, dinv = cool_tab_dinv;
-  const int ntab = cool_tab_n;
   const bool mask = cool_mask;
   const int imask = cool_mask_index;
   const Real mthr = cool_mask_threshold;
-  const Real href = heat_ref_rho, hrmin = heat_rho_min, htmax = heat_tmax;
+  const int iz = cool_metal_index;
+  const CoolRateFn rate = MakeCoolRate();
 
   Real tmin = static_cast<Real>(std::numeric_limits<float>::max());
   Kokkos::parallel_reduce("srcterms_min_tcool",
@@ -577,10 +770,8 @@ Real SourceTerms::MinCoolingTime(const DvceArray5D<Real> &w0, const EOS_Data &eo
     Real efl  = fmax(pfloor, rho*tfloor)/gm1;    // same floors as ConsToPrim
     bool cools = !(mask && w0(m,imask,k,j,i) < mthr);
     if (cools && eint > 1.01*efl) {
-      Real temp = temp_unit*p_over_rho;
-      Real lam  = CoolLambda(temp, use_tab, tab, lt0, dinv, ntab);
-      Real rr   = HeatBalanceRho(rho, temp, href, hrmin, htmax);
-      Real net  = FLT_MIN + fabs(rho*(rr*lam/cooling_unit - heating_rate/heating_unit));
+      const Real fw  = (iz >= 0) ? w0(m,iz,k,j,i) : 0.0;
+      const Real net = FLT_MIN + fabs(rate(rho, p_over_rho, fw));
       min_t = fmin(eint/net, min_t);
     }
   }, Kokkos::Min<Real>(tmin));
@@ -637,24 +828,13 @@ void SourceTerms::SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u
   Real gm1          = eos_data.gamma - 1.0;
   Real pfloor       = eos_data.pfloor;
   Real tfloor       = eos_data.tfloor;
-  Real heating_rate = hrate;
-  // unit factors in double (rho_unit and P_unit/t_unit can over/underflow float),
-  // cast to Real once so the kernels run in the build precision
-  const units::Units *pu = pmy_pack->punit;
-  const double n_unit_d = pu->density_cgs()/pu->mu()/pu->atomic_mass_unit_cgs;
-  Real temp_unit    = static_cast<Real>(pu->temperature_cgs());
-  Real cooling_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()
-                                        /n_unit_d/n_unit_d);
-  Real heating_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()/n_unit_d);
-
-  const bool use_tab = cool_table;
-  auto tab = cool_tab;
-  const float lt0 = cool_tab_logt0, dinv = cool_tab_dinv;
-  const int ntab = cool_tab_n;
   const bool mask = cool_mask;
   const int imask = cool_mask_index;
   const Real mthr = cool_mask_threshold;
-  const Real href = heat_ref_rho, hrmin = heat_rho_min, htmax = heat_tmax;
+  const int iz = cool_metal_index;
+  const CoolRateFn rate = MakeCoolRate();
+  const Real demax = cool_de_max;
+  const int nsplit = cool_nsplit_max;
 
   // flattened loop over ALL cells (active + ghost), fused with the reduction that gives
   // the post-cooling t_cool,min for the next timestep (saves a separate pass)
@@ -673,31 +853,50 @@ void SourceTerms::SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u
     Real rho  = w0(m,IDN,k,j,i);
     Real e0   = w0(m,IEN,k,j,i);                 // internal energy density (post C2P)
     Real efl  = fmax(pfloor, rho*tfloor)/gm1;    // same floors as ConsToPrim
-    Real heat = heating_rate/heating_unit;
+    Real fw   = (iz >= 0) ? w0(m,iz,k,j,i) : 0.0;
     Real e    = e0;
     // masked cells skip cooling entirely (loop count 0) and do not limit the next dt
     bool cools = !(mask && w0(m,imask,k,j,i) < mthr);
     int  ns    = cools ? nsub : 0;
 
+    // explicit sub-steps; the rate at the end of a step is reused at the start of the
+    // next (one evaluation per step).
+    //  - n_sub is global and fixed from t_cool,min at the START of the hydro step, but a
+    //    cell can run away (t_cool drops ~1000x through the 1e5 K peak) within that step.
+    //    So each global sub-step is split per cell into pieces that change e by at most
+    //    a fraction demax (cool_de_max). Cells far from runaway take one piece, as
+    //    before; only fast-cooling cells iterate (at most nsplit pieces, after which the
+    //    rest of the sub-step is taken in one go, i.e. the old behaviour).
+    //  - With heating the net rate changes sign at the equilibrium energy: a piece that
+    //    crosses it is cut back to the linearly interpolated root, so cells relax onto
+    //    equilibrium instead of oscillating about it.
+    Real net = (ns > 0) ? rate(rho, gm1*e/rho, fw) : 0.0;
     for (int s = 0; s < ns; ++s) {
-      Real temp = temp_unit*gm1*e/rho;
-      Real lam  = CoolLambda(temp, use_tab, tab, lt0, dinv, ntab);
-      Real rr   = HeatBalanceRho(rho, temp, href, hrmin, htmax);
-      Real net  = rho*(rr*lam/cooling_unit - heat);
-      e = fmax(e - dts*net, efl);
+      Real trem = dts;
+      for (int p = 0; p < nsplit && trem > 0.0; ++p) {
+        if (net > 0.0 && e <= efl) { trem = 0.0; break; }   // floored, cannot cool further
+        Real h = trem;
+        const Real de = h*fabs(net);
+        if (de > demax*e && p < nsplit - 1) h = demax*e/fabs(net);
+        Real e1   = fmax(e - h*net, efl);
+        Real net1 = rate(rho, gm1*e1/rho, fw);
+        if (net*net1 < 0.0) {
+          e1   = e + (e1 - e)*net/(net - net1);
+          net1 = rate(rho, gm1*e1/rho, fw);
+        }
+        e = e1;
+        net = net1;
+        trem -= h;
+      }
     }
 
     w0(m,IEN,k,j,i)  = e;             // primitives stay consistent, no extra C2P needed
     u0(m,IEN,k,j,i) += (e - e0);      // total energy changes by the same amount
 
     // post-cooling cooling time of this cell (same definition as MinCoolingTime)
-    Real p_over_rho = gm1*e/rho;
     if (cools && e > 1.01*efl) {
-      Real temp = temp_unit*p_over_rho;
-      Real lam  = CoolLambda(temp, use_tab, tab, lt0, dinv, ntab);
-      Real rr   = HeatBalanceRho(rho, temp, href, hrmin, htmax);
-      Real net  = FLT_MIN + fabs(rho*(rr*lam/cooling_unit - heat));
-      min_t = fmin(e/net, min_t);
+      if (ns == 0) net = rate(rho, gm1*e/rho, fw);
+      min_t = fmin(e/(FLT_MIN + fabs(net)), min_t);
     }
   }, Kokkos::Min<Real>(tpost));
 
