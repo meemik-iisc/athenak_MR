@@ -58,7 +58,8 @@ namespace {
     // Functions Time dependent Mdot
     KOKKOS_INLINE_FUNCTION
     static Real Mdot_t(const Real t, const Real Mdot_0, const Real dt_mdot) {
-        return Mdot_0*exp(t/dt_mdot);
+        // return Mdot_0*exp(t/dt_mdot);
+        return Mdot_0;
     }
     // Functions Time dependent v_wind
     KOKKOS_INLINE_FUNCTION

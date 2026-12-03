@@ -78,7 +78,8 @@ Real NCGM(const Real t, const Real n0, const Real dt_n) { return n0*exp(-t/dt_n)
 
 KOKKOS_INLINE_FUNCTION
 Real MdotT(const Real t, const Real mdot0, const Real dt_mdot) {
-  return mdot0*exp(-t/dt_mdot);
+  // return mdot0*exp(-t/dt_mdot);
+  return mdot0;
 }
 
 // Turbulent velocity at pattern coordinates (xp, y, z)
