@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <sstream>
 
 #include "parameter_input.hpp"
@@ -290,9 +291,14 @@ namespace{
         Real gm1 = gamma_gas - 1.0;
         Real temp_unit = pmbp->punit->temperature_cgs();
 
-        Real n_unit = pmbp->punit->density_cgs()/(pmbp->punit->mu()*pmbp->punit->atomic_mass_unit_cgs);
-
-        Real cooling_unit = pmbp->punit->pressure_cgs()/(pmbp->punit->time_cgs()*n_unit * n_unit);
+        // same density normalisation as the cooling source term (cool_density_norm)
+        if (pmbp->phydro->psrc == nullptr) {
+            std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                      << std::endl << "CGM heating needs a <hydro_srcterms> block"
+                      << std::endl;
+            std::exit(EXIT_FAILURE);
+        }
+        Real cooling_unit = pmbp->phydro->psrc->ISMCoolingUnit();
 
         // Choose this threshold in terms of wind mass fraction.
         // f_wind < 1e-3 means essentially pure CGM.

@@ -20,6 +20,7 @@
 #include "athena.hpp"
 #include "mesh/mesh.hpp"
 #include "parameter_input.hpp"
+#include "srcterms/ismcooling.hpp"
 
 //----------------------------------------------------------------------------------------
 //! \class SourceTerms
@@ -62,6 +63,8 @@ class SourceTerms {
   int  cool_nsub_max;         // maximum number of cooling sub-steps per hydro step
   Real cool_cfl;              // each sub-step satisfies dt_sub <= cool_cfl * t_cool_min
   int  last_nsub;             // number of sub-steps used in the most recent cycle
+  Real cool_de_max;           // per-cell cap on |de|/e within one piece of a sub-step
+  int  cool_nsplit_max;       // max pieces per sub-step and cell (runaway cells only)
   // tabulated cooling function (float, uniform in log10 T) used by the sub-cycled solver
   bool cool_table;            // if true: table lookup instead of ISMCoolFn() (default)
   DvceArray1D<float> cool_tab;
@@ -76,6 +79,18 @@ class SourceTerms {
   bool cool_mask;
   int  cool_mask_index;       // index of the masking scalar in w0 (IEN + 1 + n)
   Real cool_mask_threshold;
+  // density normalisation of the ism model (cool_density_norm): true = n_H^2 Lambda with
+  // n_H = cool_xh rho/m_H (default; Lambda tables are per n_H^2), false = legacy n^2 Lambda
+  // with n = rho/(mu m_u). Heating hrate is per H atom (n_H) or per particle (n) to match.
+  bool cool_norm_nh;
+  Real cool_xh;
+  // cooling model: "ism" (Lambda(T) of ISMCoolFn, default) or "uvb_table" (2D table of
+  // cooling and UVB photoheating vs (n_H, T/mu), metallicity from a passive scalar)
+  bool cool_uvb;
+  UVBCoolTable uvb_tab;
+  Real uvb_xh;                // hydrogen mass fraction used by the table (n_H = X rho/m_H)
+  int  cool_metal_index;      // index in w0 of the wind-fraction scalar, -1 = none
+  Real cool_z_cgm, cool_z_wind;  // Z/Zsun at wind fraction 0 and 1 (linear in between)
 
   // data for relativistic cooling
   Real crate_rel;
@@ -104,9 +119,16 @@ class SourceTerms {
   Real MinCoolingTime(const DvceArray5D<Real> &w0, const EOS_Data &eos);
   void SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u0,
                           const EOS_Data &eos, const Real dt);
+  CoolRateFn MakeCoolRate() const;   // net-rate functor for the kernels (both models)
+  // ism model: rho_code^2*Lambda_cgs/ISMCoolingUnit() is the code-unit loss rate per volume
+  // (n_H^2 Lambda or n^2 Lambda, see cool_norm_nh); rho_code*hrate/ISMHeatingUnit() heating.
+  // Pgens that add Lambda-matched heating must use these so both stay consistent.
+  Real ISMCoolingUnit() const;
+  Real ISMHeatingUnit() const;
 
  private:
   MeshBlockPack *pmy_pack;
+  void LoadUVBTable(const std::string &block, ParameterInput *pin);
 };
 
 #endif  // SRCTERMS_SRCTERMS_HPP_

@@ -305,10 +305,17 @@ namespace{
         // Unit factors in double on the host (as in SourceTerms::ISMCooling), cast once so
         // the kernel runs in the build precision. cooling_unit ~ 1e-22 fits in float.
         auto *pu = pmbp->punit;
-        const double n_unit_d = pu->density_cgs()/(pu->mu()*pu->atomic_mass_unit_cgs);
-        const double cool_unit_d = pu->pressure_cgs()/(pu->time_cgs()*n_unit_d*n_unit_d);
+        // cooling unit from the source term, so this heating uses the same density
+        // normalisation (n_H^2 or legacy n^2, <hydro_srcterms> cool_density_norm) as the
+        // cooling it is meant to balance
         Real temp_unit    = static_cast<Real>(pu->temperature_cgs());
-        Real cooling_unit = static_cast<Real>(cool_unit_d);
+        if (pmbp->phydro->psrc == nullptr) {
+            std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                      << std::endl << "CGM heating needs a <hydro_srcterms> block"
+                      << std::endl;
+            std::exit(EXIT_FAILURE);
+        }
+        Real cooling_unit = pmbp->phydro->psrc->ISMCoolingUnit();
 
         // Choose this threshold in terms of wind mass fraction.
         // f_wind < 1e-3 means essentially pure CGM.

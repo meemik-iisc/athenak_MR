@@ -52,23 +52,11 @@ void SourceTerms::NewTimeStep(const DvceArray5D<Real> &w0, const EOS_Data &eos_d
   } else if (ism_cooling) {
     Real gamma = eos_data.gamma;
     Real gm1 = gamma - 1.0;
-    Real heating_rate = hrate;
-    // unit factors in double (rho_unit and P_unit/t_unit can over/underflow float),
-    // cast to Real once so the kernels run in the build precision
-    const units::Units *pu = pmy_pack->punit;
-    const double n_unit_d = pu->density_cgs()/pu->mu()/pu->atomic_mass_unit_cgs;
-    Real temp_unit    = static_cast<Real>(pu->temperature_cgs());
-    Real cooling_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()
-                                          /n_unit_d/n_unit_d);
-    Real heating_unit = static_cast<Real>(pu->pressure_cgs()/pu->time_cgs()/n_unit_d);
     const bool mask = cool_mask;
     const int imask = cool_mask_index;
     const Real mthr = cool_mask_threshold;
-    const Real href = heat_ref_rho, hrmin = heat_rho_min, htmax = heat_tmax;
-    const bool use_tab = cool_table;
-    auto tab = cool_tab;
-    const float lt0 = cool_tab_logt0, dinv = cool_tab_dinv;
-    const int ntab = cool_tab_n;
+    const int iz = cool_metal_index;
+    const CoolRateFn rate = MakeCoolRate();
 
     // find smallest (e/cooling_rate) in each cell
     Kokkos::parallel_reduce("srcterms_cooling_newdt",
@@ -83,16 +71,11 @@ void SourceTerms::NewTimeStep(const DvceArray5D<Real> &w0, const EOS_Data &eos_d
       j += js;
       if (mask && w0(m,imask,k,j,i) < mthr) return;
 
-      // temperature in cgs unit
-      Real temp = temp_unit*w0(m,IEN,k,j,i)/w0(m,IDN,k,j,i)*gm1;
-      Real &eint = w0(m,IEN,k,j,i);
-
-      Real lambda_cooling = CoolLambda(temp, use_tab, tab, lt0, dinv, ntab)/cooling_unit;
-      Real rr = HeatBalanceRho(w0(m,IDN,k,j,i), temp, href, hrmin, htmax);
-
+      const Real rho  = w0(m,IDN,k,j,i);
+      const Real eint = w0(m,IEN,k,j,i);
+      const Real fw   = (iz >= 0) ? w0(m,iz,k,j,i) : 0.0;
       // add a tiny number
-      Real cooling_heating = FLT_MIN + fabs(w0(m,IDN,k,j,i) *
-                             (rr * lambda_cooling - heating_rate/heating_unit));
+      Real cooling_heating = FLT_MIN + fabs(rate(rho, gm1*eint/rho, fw));
 
       min_dt = fmin((eint/cooling_heating), min_dt);
     }, Kokkos::Min<Real>(dtnew));
