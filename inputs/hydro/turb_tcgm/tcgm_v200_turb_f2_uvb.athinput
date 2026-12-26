@@ -5,7 +5,7 @@ problem   = Runaway BH through a time-dependent turbulent CGM, sub-cycled coolin
 reference = (arXiv:2512.04166) JWST Confirmation of a Runaway Supermassive Black Hole via its Supersonic Bow Shock
 
 <job>
-basename  = tcgm_v200_turb_uvb  # problem ID: basename of output filenames
+basename  = tcgm_v200_turb_f2_uvb  # problem ID: basename of output filenames
 
 # BH frame: BH at the origin, CGM flows in through the outer-x1 face at -v_bh.
 # Idefix z in [-60, 4] -> x1; Idefix R in [0, 2] -> x2, x3 in [-2, 2]. dx = 31.25 pc.
