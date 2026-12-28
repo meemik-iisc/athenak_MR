@@ -105,7 +105,8 @@ halo_R200    = 96.19
 halo_c200    = 5.024
 halo_ne200   = 1.53e-4   # electron density
 halo_mu_e    = 1.18
-halo_d0      = 12.031    # kpc from host at t = 0
+halo_d0      = 0.0       # kpc from host of the t = 0 gas: host centre
+halo_uniform_ic = true   # whole box at n(halo_d0) at t = 0; inflow at x1max gets n(halo_d0 + v_bh t)
 Mdot0       = 0.01               # Msun/yr, wind mass-loss rate at t = 0
 dt_mdot     = 10.0              # Mdot(t) = Mdot0*exp(-t/dt_mdot)
 vw0         = 0.2               # code units (200 km/s), constant wind speed
