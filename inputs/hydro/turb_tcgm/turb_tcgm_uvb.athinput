@@ -74,7 +74,7 @@ tfloor      = 1.3857e-7         # numerical floor only: T = 10 K at mu = 0.6 (T/
 <hydro_srcterms>
 ism_cooling         = true
 cool_model          = uvb_table   # 2D table: cooling + HM2012 UVB photoheating vs (n_H, T/mu)
-cool_table_file     = /home/meemik/Meemik/athenak_MR/cooling_tables/grackle_HM2012_z0.96.tab  # z = 0.96
+cool_table_file     = /home/meemik/athenak_MR/cooling_tables/grackle_HM2012_z0.96.tab  # z = 0.96
 cool_metal_scalar   = 0           # wind mass fraction f (scalar 0) sets the metallicity
 cool_Z_cgm          = 0.2         # Z/Zsun at f = 0 (SMC-like CGM)
 cool_Z_wind         = 1.0         # Z/Zsun at f = 1;  Z = [f*1 + (1-f)*0.2] Zsun

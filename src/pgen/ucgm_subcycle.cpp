@@ -40,8 +40,8 @@ namespace {
     };
     PgenBh pbh;  // Host global
     void AddUserSrcs(Mesh *pm, const Real bdt);
-    void AddCGMHeating(Mesh *pm, const Real bdt, DvceArray5D<Real> &u0,
-                      const DvceArray5D<Real> &w0, const EOS_Data &eos_data);
+    // void AddCGMHeating(Mesh *pm, const Real bdt, DvceArray5D<Real> &u0,
+    //                   const DvceArray5D<Real> &w0, const EOS_Data &eos_data);
     void AddBHGrav(Mesh *pm, const Real bdt, DvceArray5D<Real> &u0,
                       const DvceArray5D<Real> &w0, const EOS_Data &eos_data);
     void AddOutflow(Mesh *pm, const Real bdt, DvceArray5D<Real> &u0,
@@ -165,7 +165,7 @@ namespace{
         auto &u0 = pmbp->phydro->u0;
         const EOS_Data &eos_data = pmbp->phydro->peos->eos_data;
         AddOutflow(pm,bdt,u0,w0,eos_data);
-        AddCGMHeating(pm,bdt,u0,w0,eos_data);
+        // AddCGMHeating(pm,bdt,u0,w0,eos_data);
         AddBHGrav(pm,bdt,u0,w0,eos_data);
         return;
     }

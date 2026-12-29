@@ -51,7 +51,7 @@ tfloor      = 1.3857e-7       # T = 10 K at mu = 0.6, as in turb_tcgm_uvb
 <hydro_srcterms>
 ism_cooling         = true
 cool_model          = uvb_table
-cool_table_file     = /home/meemik/Meemik/athenak_MR/cooling_tables/grackle_HM2012_z0.96.tab
+cool_table_file     = /home/meemik/athenak_MR/cooling_tables/grackle_HM2012_z0.96.tab
 cool_metal_scalar   = 0
 cool_Z_cgm          = 0.2
 cool_Z_wind         = 1.0

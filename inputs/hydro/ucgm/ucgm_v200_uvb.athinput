@@ -1,0 +1,112 @@
+# Athena++ (Kokkos version) input file for spherical blast problem
+
+<comment>
+problem   = Spherical Bondi Accretion
+reference = (arXiv:2512.04166) JWST Confirmation of a Runaway Supermassive Black Hole via its Supersonic Bow Shock
+
+<job>
+basename  = ucgm_v200_uvb                   # problem ID: basename of output filenames
+
+<mesh>
+nghost    = 4                   # Number of ghost cells
+nx1       = 2048                # Number of zones in X1-direction (dx = 31.25 pc)
+x1min     = -60.0               # minimum value of X1
+x1max     = 4.0                 # maximum value of X1
+ix1_bc    = outflow             # inner-X1 boundary flag
+ox1_bc    = user                # outer-X1 boundary flag
+
+nx2       = 128                 # Number of zones in X2-direction
+x2min     = -2.0                # minimum value of X2
+x2max     = 2.0                 # maximum value of X2
+ix2_bc    = outflow             # inner-X2 boundary flag
+ox2_bc    = outflow             # outer-X2 boundary flag
+
+nx3       = 128                 # Number of zones in X3-direction
+x3min     = -2.0                # minimum value of X3
+x3max     = 2.0                 # maximum value of X3
+ix3_bc    = outflow             # inner-X3 boundary flag
+ox3_bc    = outflow             # outer-X3 boundary flag
+
+<meshblock>
+nx1       = 32                  # Number of cells in each MeshBlock, X1-dir
+nx2       = 32                  # Number of cells in each MeshBlock, X2-dir
+nx3       = 32                  # Number of cells in each MeshBlock, X3-dir
+
+# SMR: region snaps outward to the 2x2x2 root blocks around the origin,
+# i.e. level 1 (dx = 15.6 pc) on [-1, 1]^3
+<mesh_refinement>
+refinement         = static     # static mesh refinement
+prolong_primitives = true       # prolongate primitives (safer with huge contrasts)
+
+<refined_region1>
+level     = 1
+x1min     = -0.1
+x1max     = 0.1
+x2min     = -0.1
+x2max     = 0.1
+x3min     = -0.1
+x3max     = 0.1
+
+<time>
+evolution  = dynamic            # dynamic/kinematic/static
+integrator = rk2                # time integration algorithm
+cfl_number = 0.3               # The Courant, Friedrichs, & Lewy (CFL) Number
+nlim       = -1                 # cycle limit
+tlim       = 60.0               # time limit(60 Myr)
+ndiag      = 100000             # cycles between diagostic output
+
+<hydro>
+eos         = ideal             # EOS type
+reconstruct = plm               # spatial reconstruction method
+rsolver     = hlle               # Riemann-solver to be used
+nscalars    = 1                 # number of passive scalars in hydro
+gamma       = 1.666666666667    # gamma = C_p/C_v
+fofc        = true
+tfloor      = 1.3857e-7         # numerical floor only: T = 10 K at mu = 0.6 (table edge);
+                                # UVB photoheating sets T_eq ~ 10^3-10^4 K (T_unit = 7.216e7 K for mu = 0.6)
+
+<hydro_srcterms>
+ism_cooling         = true
+cool_model          = uvb_table   # 2D table: cooling + HM2012 UVB photoheating vs (n_H, T/mu)
+cool_table_file     = /home/meemik/athenak_MR/cooling_tables/grackle_HM2012_z0.96.tab  # z = 0.96
+cool_metal_scalar   = 0           # wind mass fraction f (scalar 0) sets the metallicity
+cool_Z_cgm          = 0.2         # Z/Zsun at f = 0 (SMC-like CGM)
+cool_Z_wind         = 1.0         # Z/Zsun at f = 1;  Z = [f*1 + (1-f)*0.2] Zsun
+hrate               = 0.0         # no extra constant heating
+cooling_subcycle    = true        # operator-split cooling, sub-cycled after the hydro step
+cool_cfl            = 0.1         # each cooling sub-step <= cool_cfl * t_cool_min
+cool_nsub_max       = 1000        # max sub-steps per hydro step; also caps dt
+cool_de_max         = 0.3         # per-cell |de|/e cap within a sub-step (runaway cells)
+cool_nsplit_max     = 200
+cool_mask_scalar    = 0           # pure CGM (f < threshold): no cooling AND no UVB heating,
+cool_mask_threshold = 1.0e-3      #   it keeps the imposed T_cgm; gas with wind material cools/heats
+
+<units>
+length_cgs  = 3.086e+21         # 1 kpc  'L0'
+mass_cgs    = 4.907e+40         # 1 (kpc^3)*(1mp/cm^3)   'L0^3*rho0'
+time_cgs    = 3.086e+13         # 0.97 Myr; v0 = 1000 km/s
+mu          = 0.6               # mean molecular weight (Idefix [Cooling] mu)
+
+<problem>
+user_srcs   = True              #Set to True to enable User Source Terms
+n_cgm0      = 1.0e-3            #1 mp/cc         
+T_cgm       = 1e6               #K
+M_bh        = 2.0e7             # Msun
+v_bh        = 1.0               #1000km/s
+epsilon     = 1.0e-5            #pc (0.1R_bondi)
+Mdot0       = 0.01              # Msun/yr
+vw0         = 0.2               # 200 km/s
+r_inj       = 0.05              # kpc (50 pc)
+
+<output1>
+file_type   = hst               # History data dump
+dt          = 1.0e              # time increment between outputs
+
+<output2>
+file_type   = bin               # Binary data dump
+variable    = hydro_w           # variables to be output
+dt          = 1.0               # time increment between outputs (60 output files)
+
+<output3>
+file_type   = rst               # Restart file
+dt          = 1.0e1

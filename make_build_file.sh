@@ -22,7 +22,19 @@ if [ ! -d "$ATHENAK_ROOT" ]; then
 fi
 cd "$ATHENAK_ROOT"
 
-: "${CUDA_HOME:=/usr/local/cuda-12.6}"
+# Auto-detect CUDA: honour $CUDA_HOME, else /usr/local/cuda, else nvcc on PATH
+if [ -z "${CUDA_HOME:-}" ]; then
+    if [ -x /usr/local/cuda/bin/nvcc ]; then
+        CUDA_HOME=/usr/local/cuda
+    elif command -v nvcc >/dev/null 2>&1; then
+        CUDA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v nvcc)")")")"
+    fi
+fi
+if [ -z "${CUDA_HOME:-}" ] || [ ! -x "$CUDA_HOME/bin/nvcc" ]; then
+    echo "Error: nvcc not found (CUDA_HOME='${CUDA_HOME:-}'). Set CUDA_HOME."
+    exit 1
+fi
+export PATH="$CUDA_HOME/bin:$PATH"
 
 NVCC_WRAPPER="$ATHENAK_ROOT/kokkos/bin/nvcc_wrapper"
 if [ ! -f "$NVCC_WRAPPER" ]; then

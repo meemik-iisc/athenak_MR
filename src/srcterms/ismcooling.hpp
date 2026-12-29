@@ -153,7 +153,7 @@ Real UVBNetRate(const UVBCoolTable &t, const float x, const float y, const Real 
 //! sub-cycled, dt estimates). operator() returns the net energy loss rate per volume in
 //! code units (> 0 cooling, < 0 heating) for density rho, P/rho = por, and wind mass
 //! fraction fw (ignored unless a metallicity scalar is set). Built by
-//! SourceTerms::MakeCoolRate().
+//! SourceTerms::MakeCoolRate(). qvol is an optional heating rate per volume (code units).
 //!  ism      : rho*(rr*Lambda_ISM(T)/cooling_unit - heat)      (original behaviour)
 //!  uvb_table: rho^2*[(L-G)_prim + Z (L-G)_metal] - rho*heat,  Z = zc + (zw - zc)*fw
 
@@ -174,17 +174,18 @@ struct CoolRateFn {
   Real zc = 1.0, zw = 1.0;         // metallicity [Zsun] at fw = 0 and fw = 1
 
   KOKKOS_INLINE_FUNCTION
-  Real operator()(const Real rho, const Real por, const Real fw) const {
+  Real operator()(const Real rho, const Real por, const Real fw,
+                  const Real qvol = 0.0) const {
     if (uvb) {
       const float x = log10f(static_cast<float>(rho)) + lognh_unit;
       const float y = log10f(fmaxf(static_cast<float>(por), FLT_MIN)) + logy_unit;
       const Real f = fmin(fmax(fw, static_cast<Real>(0.0)), static_cast<Real>(1.0));
-      return rho*rho*UVBNetRate(ut, x, y, zc + (zw - zc)*f) - rho*heat;
+      return rho*rho*UVBNetRate(ut, x, y, zc + (zw - zc)*f) - rho*heat - qvol;
     }
     const Real temp = temp_unit*por;
     const Real lam  = CoolLambda(temp, use_tab, tab, lt0, dinv, ntab)/cooling_unit;
     const Real rr   = HeatBalanceRho(rho, temp, href, hrmin, htmax);
-    return rho*(rr*lam - heat);
+    return rho*(rr*lam - heat) - qvol;
   }
 };
 

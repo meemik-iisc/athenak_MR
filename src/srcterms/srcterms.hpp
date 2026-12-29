@@ -79,6 +79,11 @@ class SourceTerms {
   bool cool_mask;
   int  cool_mask_index;       // index of the masking scalar in w0 (IEN + 1 + n)
   Real cool_mask_threshold;
+  // optional background heating per volume, q(m,i) (code units, x1-dependent, incl. ghosts),
+  // allocated and updated by the pgen. Applied as (1 - s)*q, s = passive scalar 0 (wind
+  // fraction), so gas on the background profile is in balance and pure wind is not heated.
+  bool cool_bg_heat;
+  DvceArray2D<Real> bg_heat;
   // density normalisation of the ism model (cool_density_norm): true = n_H^2 Lambda with
   // n_H = cool_xh rho/m_H (default; Lambda tables are per n_H^2), false = legacy n^2 Lambda
   // with n = rho/(mu m_u). Heating hrate is per H atom (n_H) or per particle (n) to match.

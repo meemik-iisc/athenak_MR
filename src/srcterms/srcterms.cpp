@@ -77,6 +77,7 @@ SourceTerms::SourceTerms(std::string block, MeshBlockPack *pp, ParameterInput *p
   tcool_min_post = static_cast<Real>(std::numeric_limits<float>::max());
   have_tcool_min_post = false;
   cool_mask = false;
+  cool_bg_heat = false;
   cool_mask_index = 0;
   cool_mask_threshold = 0.0;
   heat_ref_rho = 0.0;
@@ -752,6 +753,8 @@ Real SourceTerms::MinCoolingTime(const DvceArray5D<Real> &w0, const EOS_Data &eo
   const Real mthr = cool_mask_threshold;
   const int iz = cool_metal_index;
   const CoolRateFn rate = MakeCoolRate();
+  const bool bgh = cool_bg_heat;
+  auto qbg = bg_heat;
 
   Real tmin = static_cast<Real>(std::numeric_limits<float>::max());
   Kokkos::parallel_reduce("srcterms_min_tcool",
@@ -771,7 +774,9 @@ Real SourceTerms::MinCoolingTime(const DvceArray5D<Real> &w0, const EOS_Data &eo
     bool cools = !(mask && w0(m,imask,k,j,i) < mthr);
     if (cools && eint > 1.01*efl) {
       const Real fw  = (iz >= 0) ? w0(m,iz,k,j,i) : 0.0;
-      const Real net = FLT_MIN + fabs(rate(rho, p_over_rho, fw));
+      const Real qv  = bgh ? qbg(m,i)*(1.0 - fmin(fmax(w0(m,IEN+1,k,j,i), 0.0), 1.0))
+                           : 0.0;
+      const Real net = FLT_MIN + fabs(rate(rho, p_over_rho, fw, qv));
       min_t = fmin(eint/net, min_t);
     }
   }, Kokkos::Min<Real>(tmin));
@@ -833,6 +838,8 @@ void SourceTerms::SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u
   const Real mthr = cool_mask_threshold;
   const int iz = cool_metal_index;
   const CoolRateFn rate = MakeCoolRate();
+  const bool bgh = cool_bg_heat;
+  auto qbg = bg_heat;
   const Real demax = cool_de_max;
   const int nsplit = cool_nsplit_max;
 
@@ -855,6 +862,7 @@ void SourceTerms::SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u
     Real efl  = fmax(pfloor, rho*tfloor)/gm1;    // same floors as ConsToPrim
     Real fw   = (iz >= 0) ? w0(m,iz,k,j,i) : 0.0;
     Real e    = e0;
+    const Real qv = bgh ? qbg(m,i)*(1.0 - fmin(fmax(w0(m,IEN+1,k,j,i), 0.0), 1.0)) : 0.0;
     // masked cells skip cooling entirely (loop count 0) and do not limit the next dt
     bool cools = !(mask && w0(m,imask,k,j,i) < mthr);
     int  ns    = cools ? nsub : 0;
@@ -870,7 +878,7 @@ void SourceTerms::SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u
     //  - With heating the net rate changes sign at the equilibrium energy: a piece that
     //    crosses it is cut back to the linearly interpolated root, so cells relax onto
     //    equilibrium instead of oscillating about it.
-    Real net = (ns > 0) ? rate(rho, gm1*e/rho, fw) : 0.0;
+    Real net = (ns > 0) ? rate(rho, gm1*e/rho, fw, qv) : 0.0;
     for (int s = 0; s < ns; ++s) {
       Real trem = dts;
       for (int p = 0; p < nsplit && trem > 0.0; ++p) {
@@ -879,10 +887,10 @@ void SourceTerms::SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u
         const Real de = h*fabs(net);
         if (de > demax*e && p < nsplit - 1) h = demax*e/fabs(net);
         Real e1   = fmax(e - h*net, efl);
-        Real net1 = rate(rho, gm1*e1/rho, fw);
+        Real net1 = rate(rho, gm1*e1/rho, fw, qv);
         if (net*net1 < 0.0) {
           e1   = e + (e1 - e)*net/(net - net1);
-          net1 = rate(rho, gm1*e1/rho, fw);
+          net1 = rate(rho, gm1*e1/rho, fw, qv);
         }
         e = e1;
         net = net1;
@@ -895,7 +903,7 @@ void SourceTerms::SubcycleISMCooling(DvceArray5D<Real> &w0, DvceArray5D<Real> &u
 
     // post-cooling cooling time of this cell (same definition as MinCoolingTime)
     if (cools && e > 1.01*efl) {
-      if (ns == 0) net = rate(rho, gm1*e/rho, fw);
+      if (ns == 0) net = rate(rho, gm1*e/rho, fw, qv);
       min_t = fmin(e/(FLT_MIN + fabs(net)), min_t);
     }
   }, Kokkos::Min<Real>(tpost));
