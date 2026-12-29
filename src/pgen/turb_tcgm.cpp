@@ -42,6 +42,12 @@
 //!           |k_n| is log-spaced in [2pi/lmax, 2pi/lmin], directions and polarisations are
 //!           isotropic, and a_n ~ k_n^{-1/3} gives E(k) ~ k^{-5/3} on the log-spaced shells.
 //!           Normalised so <|v_t|^2> = sum a_n^2 / 2 = sigv^2 (3D rms = sigv).
+//!  - Balance: cgm_heat_balance = true (default false) replaces the cooling mask by a heating
+//!           rate per volume equal to the net cooling of the imposed CGM,
+//!             q+(x,t) = n_H^2 Lambda_net(n_H, T_cgm, Z_cgm)  at n_H = n_H,cgm(x,t),
+//!           multiplied by (1 - f), f = wind fraction. Unperturbed CGM is in balance; gas
+//!           denser or cooler than the profile cools. Lambda_net includes the UVB heating.
+//!           Needs cooling_subcycle = true and no cool_mask_scalar.
 //!  - Cooling: <hydro_srcterms> ism_cooling with cooling_subcycle = true, masked by
 //!           passive scalar 0 (no cooling in pure CGM), as in the Idefix [Cooling] block.
 //!
@@ -64,6 +70,7 @@
 #include "coordinates/cell_locations.hpp"
 #include "units/units.hpp"
 #include "pgen.hpp"
+#include "srcterms/srcterms.hpp"
 
 namespace {
 
@@ -99,6 +106,7 @@ TurbModes *turb = nullptr;
 
 void AddUserSrcs(Mesh *pm, const Real bdt);
 void InflowX1BC(Mesh *pm);
+void SetBackgroundHeat(Mesh *pm, const Real time);
 void FreeTurb(ParameterInput *pin, Mesh *pm);
 void BuildTurb(Real sigv, Real lmin, Real lmax, int nmodes, int seed);
 
@@ -303,6 +311,26 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                 << tc.t_cgm_code*(std::log(np) - std::log(nm1))/(2.0*h) << std::endl;
     }
   }
+  if (pin->GetOrAddBoolean("problem", "cgm_heat_balance", false)) {
+    auto *psrc = pmbp->phydro->psrc;
+    if (psrc == nullptr || !psrc->ism_cooling_subcycle || psrc->cool_mask) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+                << "turb_tcgm: cgm_heat_balance needs ism_cooling with cooling_subcycle = "
+                << "true and no cool_mask_scalar" << std::endl;
+      exit(EXIT_FAILURE);
+    }
+    auto &ic = pmy_mesh_->mb_indcs;
+    psrc->bg_heat = DvceArray2D<Real>("bg_heat", pmbp->nmb_thispack, ic.nx1 + 2*ic.ng);
+    psrc->cool_bg_heat = true;
+    SetBackgroundHeat(pmy_mesh_, pmy_mesh_->time);
+    if (global_variable::my_rank == 0) {
+      auto hq = Kokkos::create_mirror_view(psrc->bg_heat);
+      Kokkos::deep_copy(hq, psrc->bg_heat);
+      const Real e0 = tc.n_cgm0*tc.rho_per_n*tc.t_cgm_code/(tc.gamma - 1.0);
+      std::cout << "turb_tcgm: cgm_heat_balance on: q+ (first cell) = " << hq(0,ic.is)
+                << " (code), CGM e/q+ = " << e0/hq(0,ic.is)/pu->myr() << " Myr" << std::endl;
+    }
+  }
   if (restart) return;
 
   // --- initial conditions: CGM at -v_bh + turbulence, wind in r < r_inj ---
@@ -432,6 +460,27 @@ void FreeTurb(ParameterInput *pin, Mesh *pm) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \fn void SetBackgroundHeat()
+//! \brief q+(x1) = net cooling rate per volume of the imposed CGM at the given time, in all
+//! cells incl. ghosts. Uses the cooling kernels' own rate, so the balance is exact.
+
+void SetBackgroundHeat(Mesh *pm, const Real time) {
+  MeshBlockPack *pmbp = pm->pmb_pack;
+  auto &indcs = pm->mb_indcs;
+  const int is = indcs.is, nx1 = indcs.nx1, n1 = nx1 + 2*indcs.ng;
+  auto &size = pmbp->pmb->mb_size;
+  auto qbg = pmbp->phydro->psrc->bg_heat;
+  const CoolRateFn rate = pmbp->phydro->psrc->MakeCoolRate();
+  const TurbTCGM c = tc;
+  par_for("turb_tcgm_bgheat", DevExeSpace(), 0, pmbp->nmb_thispack-1, 0, n1-1,
+  KOKKOS_LAMBDA(int m, int i) {
+    const Real x = CellCenterX(i-is, nx1, size.d_view(m).x1min, size.d_view(m).x1max);
+    const Real rho = HaloN(c, ArrivalT(c, time, x))*c.rho_per_n;
+    qbg(m,i) = rate(rho, c.t_cgm_code, 0.0);
+  });
+}
+
+//----------------------------------------------------------------------------------------
 //! \fn void AddUserSrcs()
 //! \brief BH gravity and wind injection. Source terms use primitives w0, update u0.
 
@@ -487,6 +536,11 @@ void AddUserSrcs(Mesh *pm, const Real bdt) {
       u0(m,nhyd,k,j,i) += bdt*s_rho;
     }
   });
+
+  // cooling is applied after the RK stages, i.e. on the state at time + dt
+  if (pmbp->phydro->psrc != nullptr && pmbp->phydro->psrc->cool_bg_heat) {
+    SetBackgroundHeat(pm, time + pm->dt);
+  }
 
   // Host gravity: holds the frozen-in halo profile hydrostatic in the host frame. Its own
   // kernel, so runs without host_gravity execute exactly the code above.
